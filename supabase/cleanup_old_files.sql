@@ -28,7 +28,7 @@ SECURITY DEFINER
 SET search_path = public AS $$
 DECLARE
   marker      text   := '/object/public/room-files/';
-  limit_bytes bigint := 1073741824;   -- 1GB (Supabase 무료). 플랜에 맞게 수정.
+  limit_bytes bigint := 314572800;    -- 300MB 상한 (egress 절감). 90% 초과(≈270MB) 시 오래된 것부터 정리.
   r           record;
   p           text;
   used        bigint;

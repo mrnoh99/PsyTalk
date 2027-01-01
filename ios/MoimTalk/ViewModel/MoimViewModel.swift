@@ -208,7 +208,7 @@ final class MoimViewModel: ObservableObject {
         await loadUnreadFromRealtime()
     }
 
-    /// Realtime 보조 — 열린 방 메시지·일정·자료 3초 폴링 (WS 누락 방지, Android 와 동일)
+    /// Realtime 보조 — 열린 방 메시지·일정·자료 15초 폴링 (WS 누락 방지, egress 절감, Android 와 동일)
     private func startMessagePolling() {
         messagePollTask?.cancel()
         messagePollTask = Task {
@@ -216,7 +216,7 @@ final class MoimViewModel: ObservableObject {
                 await refreshActiveRoom(rid)
             }
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
                 guard !Task.isCancelled, let rid = activeRoom else { return }
                 await refreshActiveRoom(rid)
             }
@@ -228,12 +228,12 @@ final class MoimViewModel: ObservableObject {
         messagePollTask = nil
     }
 
-    /// Realtime 보조 — 12초마다 방 목록·myRoomIds 재조회 (Android startRoomListPolling 와 동일)
+    /// Realtime 보조 — 60초마다 방 목록·myRoomIds 재조회 (egress 절감, Android startRoomListPolling 와 동일)
     func startRoomListPolling() {
         roomListPollTask?.cancel()
         roomListPollTask = Task {
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 12_000_000_000)
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
                 guard !Task.isCancelled, loggedIn else { return }
                 await reloadRoomListQuiet()
             }

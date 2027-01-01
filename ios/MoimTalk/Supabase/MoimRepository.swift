@@ -283,11 +283,11 @@ enum MoimRepository {
     }
 
     // ── 채팅 ──
-    /// 최근 메시지 최대 1000건 (PostgREST max-rows 기본 1000 — 오래된 순으로 받으면 1000건 초과 시 최신 메시지가 잘림)
+    /// 최근 메시지 최신 200건 (egress 절감 — Realtime 구독으로 신규 메시지는 즉시 반영)
     static func messages(roomId: String) async throws -> [Message] {
         let rows: [Message] = try await supabase.from("messages")
             .select().eq("room_id", value: roomId)
-            .order("created_at", ascending: false).limit(1000).execute().value
+            .order("created_at", ascending: false).limit(200).execute().value
         return rows.reversed()
     }
 

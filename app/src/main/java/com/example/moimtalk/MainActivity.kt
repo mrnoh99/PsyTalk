@@ -143,7 +143,7 @@ class MoimViewModel : ViewModel() {
         roomPollJob?.cancel()
         roomPollJob = viewModelScope.launch {
             while (isActive && loggedIn) {
-                delay(12_000)
+                delay(60_000)
                 refetchRoomsQuiet()
             }
         }
@@ -154,13 +154,13 @@ class MoimViewModel : ViewModel() {
         roomPollJob = null
     }
 
-    /** Realtime 보조 — 열린 방 메시지·일정·자료 3초 폴링 (WS 누락 방지) */
+    /** Realtime 보조 — 열린 방 메시지·일정·자료 15초 폴링 (WS 누락 방지, egress 절감) */
     private fun startMessagePolling() {
         messagePollJob?.cancel()
         messagePollJob = viewModelScope.launch {
             activeRoom?.let { refreshActiveRoom(it) }
             while (isActive) {
-                delay(3_000)
+                delay(15_000)
                 activeRoom?.let { refreshActiveRoom(it) }
             }
         }

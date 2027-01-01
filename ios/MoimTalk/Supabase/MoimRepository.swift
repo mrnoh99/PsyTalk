@@ -1,5 +1,6 @@
 import Foundation
 import Supabase
+import UIKit
 
 // =====================================================================
 //  모든 Supabase 호출 — Android MoimRepository.kt 와 동일
@@ -92,11 +93,12 @@ enum MoimRepository {
     /// 프로필 사진 업로드 → 공개 room-files 버킷에 저장하고 공개 URL 반환
     static func uploadProfileAvatar(data: Data, ext: String) async throws -> String {
         guard let uid = currentUserId() else { throw AppError.notLoggedIn }
-        let safeExt = ext.replacingOccurrences(of: "[^A-Za-z0-9]", with: "", options: .regularExpression)
+        let (outData, outExt) = compressImageData(data, ext: ext, maxDim: 512)
+        let safeExt = outExt.replacingOccurrences(of: "[^A-Za-z0-9]", with: "", options: .regularExpression)
         let e = safeExt.isEmpty ? "png" : safeExt
         let path = "profiles/\(uid)/avatar_\(Int(Date().timeIntervalSince1970 * 1000)).\(e)"
         let bucket = supabase.storage.from(filesBucket)
-        try await bucket.upload(path, data: data, options: FileOptions(upsert: true))
+        try await bucket.upload(path, data: outData, options: FileOptions(upsert: true))
         return try bucket.getPublicURL(path: path).absoluteString
     }
 
@@ -152,7 +154,7 @@ enum MoimRepository {
         let roomId = UUID().uuidString.lowercased()
         let order = Int(Date().timeIntervalSince1970)
         var iconUrl: String? = nil
-        if let d = iconData { iconUrl = try await uploadToStorage(roomId: roomId, fileName: iconName ?? "icon.png", data: d) }
+        if let d = iconData { iconUrl = try await uploadToStorage(roomId: roomId, fileName: iconName ?? "icon.png", data: d, maxDim: 512) }
         let room = RoomInsert(id: roomId, name: name, sortOrder: order, createdBy: uid, color: color, iconUrl: iconUrl)
         try await supabase.from("rooms").insert(room).execute()
         let ids = Array(Set(memberIds + [uid]))
@@ -188,7 +190,7 @@ enum MoimRepository {
         var iconUrl: String? = nil
         var setIcon = false
         if let d = iconData {
-            iconUrl = try await uploadToStorage(roomId: roomId, fileName: iconName ?? "icon.png", data: d)
+            iconUrl = try await uploadToStorage(roomId: roomId, fileName: iconName ?? "icon.png", data: d, maxDim: 512)
             setIcon = true
         } else if clearIcon {
             setIcon = true
@@ -529,11 +531,35 @@ enum MoimRepository {
         return "\(roomId)/\(Int(Date().timeIntervalSince1970 * 1000))_\(token).\(e)"
     }
 
-    /// Storage('room-files' 버킷) 업로드 후 공개 URL 반환
-    static func uploadToStorage(roomId: String, fileName: String, data: Data) async throws -> String {
-        let path = storageObjectKey(roomId: roomId, fileName: fileName)
+    /// 이미지면 maxDim 으로 축소 + JPEG 재인코딩하여 업로드 용량↓ (egress 절감). 실패·비이미지·무효과 시 원본 반환
+    static func compressImageData(_ data: Data, ext: String, maxDim: CGFloat, quality: CGFloat = 0.82) -> (data: Data, ext: String) {
+        let imageExts: Set<String> = ["jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp"]
+        guard imageExts.contains(ext.lowercased()), let img = UIImage(data: data) else { return (data, ext) }
+        let longest = max(img.size.width, img.size.height)
+        let scale = longest > maxDim ? maxDim / longest : 1
+        let rendered: UIImage
+        if scale < 1 {
+            let target = CGSize(width: img.size.width * scale, height: img.size.height * scale)
+            let fmt = UIGraphicsImageRendererFormat.default()
+            fmt.scale = 1
+            rendered = UIGraphicsImageRenderer(size: target, format: fmt).image { _ in
+                img.draw(in: CGRect(origin: .zero, size: target))
+            }
+        } else {
+            rendered = img
+        }
+        guard let jpeg = rendered.jpegData(compressionQuality: quality), jpeg.count < data.count else { return (data, ext) }
+        return (jpeg, "jpg")
+    }
+
+    /// Storage('room-files' 버킷) 업로드 후 공개 URL 반환. 이미지는 maxDim 으로 압축.
+    static func uploadToStorage(roomId: String, fileName: String, data: Data, maxDim: CGFloat = 1600) async throws -> String {
+        let ext = (fileName as NSString).pathExtension
+        let (outData, outExt) = compressImageData(data, ext: ext, maxDim: maxDim)
+        let keyName = outExt == ext ? fileName : ((fileName as NSString).deletingPathExtension + "." + outExt)
+        let path = storageObjectKey(roomId: roomId, fileName: keyName)
         let bucket = supabase.storage.from(filesBucket)
-        try await bucket.upload(path, data: data, options: FileOptions(upsert: true))
+        try await bucket.upload(path, data: outData, options: FileOptions(upsert: true))
         return try bucket.getPublicURL(path: path).absoluteString
     }
 

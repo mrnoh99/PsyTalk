@@ -1,5 +1,8 @@
 package com.example.moimtalk.data
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import java.io.ByteArrayOutputStream
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
 import io.github.jan.supabase.functions.functions
@@ -117,7 +120,7 @@ object MoimRepository {
         val uid = currentUserId() ?: error("Not logged in")
         val roomId = java.util.UUID.randomUUID().toString()
         val order = (System.currentTimeMillis() / 1000).toInt()
-        val iconUrl = if (iconBytes != null) uploadToStorage(roomId, iconName ?: "icon.png", iconBytes) else null
+        val iconUrl = if (iconBytes != null) uploadToStorage(roomId, iconName ?: "icon.png", iconBytes, 512) else null
         supabase.from("rooms").insert(
             RoomInsert(id = roomId, name = name, sortOrder = order, createdBy = uid, color = color, iconUrl = iconUrl)
         )
@@ -142,7 +145,7 @@ object MoimRepository {
         iconName: String?,
         clearIcon: Boolean,
     ) {
-        val newIconUrl = if (iconBytes != null) uploadToStorage(roomId, iconName ?: "icon.png", iconBytes) else null
+        val newIconUrl = if (iconBytes != null) uploadToStorage(roomId, iconName ?: "icon.png", iconBytes, 512) else null
         supabase.from("rooms").update({
             set("name", name)
             set("color", color)
@@ -324,10 +327,11 @@ object MoimRepository {
     /** 프로필 아바타 사진 업로드: 공개 room-files 버킷 profiles/<uid>/avatar_<ts>.<ext> → 공개 URL */
     suspend fun uploadProfileAvatar(fileName: String, bytes: ByteArray): String {
         val uid = currentUserId() ?: error("Not logged in")
-        val ext = fileName.substringAfterLast('.', "png").replace(Regex("[^A-Za-z0-9]"), "").ifBlank { "png" }
+        val (data, name) = compressImageBytes(bytes, fileName, 512)
+        val ext = name.substringAfterLast('.', "png").replace(Regex("[^A-Za-z0-9]"), "").ifBlank { "png" }
         val path = "profiles/$uid/avatar_${System.currentTimeMillis()}.$ext"
         val bucket = supabase.storage.from(FILES_BUCKET)
-        bucket.upload(path, bytes) { upsert = true }
+        bucket.upload(path, data) { upsert = true }
         return bucket.publicUrl(path)
     }
 
@@ -566,11 +570,35 @@ object MoimRepository {
         return "$roomId/${System.currentTimeMillis()}_${token}.$ext"
     }
 
-    /** 파일을 Storage('room-files' 버킷)에 올리고 공개 URL 을 반환 */
-    private suspend fun uploadToStorage(roomId: String, fileName: String, bytes: ByteArray): String {
-        val path = storageObjectKey(roomId, fileName)
+    /** 이미지면 maxDim 으로 축소 + JPEG 재인코딩하여 업로드 용량↓ (egress 절감). 실패·비이미지·무효과 시 원본 반환 */
+    private fun compressImageBytes(bytes: ByteArray, fileName: String, maxDim: Int, quality: Int = 82): Pair<ByteArray, String> {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        if (ext !in IMAGE_EXTS) return bytes to fileName
+        return try {
+            val src = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return bytes to fileName
+            val longest = maxOf(src.width, src.height)
+            val scale = if (longest > maxDim) maxDim.toFloat() / longest else 1f
+            val scaled = if (scale < 1f)
+                Bitmap.createScaledBitmap(src, (src.width * scale).toInt().coerceAtLeast(1), (src.height * scale).toInt().coerceAtLeast(1), true)
+            else src
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            val result = out.toByteArray()
+            if (scaled !== src) scaled.recycle()
+            src.recycle()
+            if (result.size < bytes.size) result to (fileName.replace(Regex("\\.[^.]+$"), "") + ".jpg")
+            else bytes to fileName
+        } catch (_: Throwable) {
+            bytes to fileName
+        }
+    }
+
+    /** 파일을 Storage('room-files' 버킷)에 올리고 공개 URL 을 반환. 이미지는 maxDim 으로 압축. */
+    private suspend fun uploadToStorage(roomId: String, fileName: String, bytes: ByteArray, maxDim: Int = 1600): String {
+        val (data, name) = compressImageBytes(bytes, fileName, maxDim)
+        val path = storageObjectKey(roomId, name)
         val bucket = supabase.storage.from(FILES_BUCKET)
-        bucket.upload(path, bytes) { upsert = true }
+        bucket.upload(path, data) { upsert = true }
         return bucket.publicUrl(path)
     }
 

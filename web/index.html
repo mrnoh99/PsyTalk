@@ -1308,7 +1308,7 @@ const debouncedRestartRealtime=debounce(()=>{if(me)startRealtime();},2000);
 function startRoomListPolling(){
   stopRoomListPolling();
   if(!me)return;
-  roomListPollTimer=setInterval(()=>{if(me)loadRooms();},12000);
+  roomListPollTimer=setInterval(()=>{if(me&&!document.hidden)loadRooms();},60000);
 }
 function stopRoomListPolling(){
   if(roomListPollTimer){clearInterval(roomListPollTimer);roomListPollTimer=null;}
@@ -1316,7 +1316,7 @@ function stopRoomListPolling(){
 function startActiveRoomPolling(){
   stopActiveRoomPolling();
   if(!active)return;
-  activeRoomPollTimer=setInterval(()=>{if(active)debouncedRefreshRoom();},3000);
+  activeRoomPollTimer=setInterval(()=>{if(active&&!document.hidden)debouncedRefreshRoom();},15000);
 }
 function stopActiveRoomPolling(){
   if(activeRoomPollTimer){clearInterval(activeRoomPollTimer);activeRoomPollTimer=null;}
@@ -1400,10 +1400,26 @@ function personAvatarStyle(p){
 function dmOtherId(r){ if(!r||!r.dm_key)return null; const ids=r.dm_key.split('_'); return ids[0]===me.id?ids[1]:ids[0]; }
 function dmOther(r){ const id=dmOtherId(r); return id?profilesById[id]:null; }
 function roomDisplayName(r){ return r&&r.category==='direct'?((dmOther(r)||{}).name||'(알 수 없음)'):(r?r.name:''); }
+// 업로드 전 이미지 리사이즈·압축 (cached egress 절감). 실패 시 원본 반환
+async function compressImage(file,maxDim=1600,quality=0.82){
+  try{
+    if(!/^image\/(jpeg|png|webp)$/.test(file.type||''))return file;
+    const bmp=await createImageBitmap(file);
+    const scale=Math.min(1,maxDim/Math.max(bmp.width,bmp.height));
+    if(scale>=1&&file.size<400*1024)return file;
+    const c=document.createElement('canvas');
+    c.width=Math.round(bmp.width*scale);c.height=Math.round(bmp.height*scale);
+    c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);
+    const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',quality));
+    if(!blob||blob.size>=file.size)return file;
+    return new File([blob],(file.name||'photo').replace(/\.[^.]+$/,'')+'.jpg',{type:'image/jpeg'});
+  }catch(e){return file;}
+}
 async function uploadProfileAvatar(file){
+  file=await compressImage(file,512,0.85);
   const ext=((file.name||'png').split('.').pop()||'png').replace(/[^a-z0-9]/gi,'')||'png';
   const path=`profiles/${me.id}/avatar_${Date.now()}.${ext}`;
-  const {error}=await sb.storage.from('room-files').upload(path,file,{upsert:true});
+  const {error}=await sb.storage.from('room-files').upload(path,file,{upsert:true,cacheControl:'31536000'});
   if(error)throw error;
   return sb.storage.from('room-files').getPublicUrl(path).data.publicUrl;
 }
@@ -1412,9 +1428,10 @@ function renderSwatches(containerId, selected, onpick){
     `<span class="swatch${c===(selected||'').toLowerCase()?' sel':''}" style="background:${c}" onclick="${onpick}('${c}')"></span>`).join('');
 }
 async function uploadRoomIcon(roomId,file){
+  file=await compressImage(file,512,0.85);
   const ext=((file.name||'png').split('.').pop()||'png').replace(/[^a-z0-9]/gi,'')||'png';
   const path=`${roomId}/icon_${Date.now()}.${ext}`;
-  const {error}=await sb.storage.from('room-files').upload(path,file,{upsert:true});
+  const {error}=await sb.storage.from('room-files').upload(path,file,{upsert:true,cacheControl:'31536000'});
   if(error)throw error;
   return sb.storage.from('room-files').getPublicUrl(path).data.publicUrl;
 }
@@ -2120,8 +2137,8 @@ async function loadReactions(){
 }
 async function loadMsgs(){
   const markP=active?markRead(active.id):Promise.resolve();   // 메시지 로드와 병렬로 읽음 기록
-  // 최신 1000건(PostgREST max-rows 1000 — 오래된 순 조회 시 1000건 초과 방에서 최신 메시지가 잘림) → 시간순으로 뒤집기
-  const {data}=await sb.from('messages').select('*').eq('room_id',active.id).order('created_at',{ascending:false}).limit(1000);
+  // 최신 200건만 조회(egress 절감) → 시간순으로 뒤집기
+  const {data}=await sb.from('messages').select('id,room_id,sender_id,content,type,attachment_url,attachment_name,reply_to,created_at').eq('room_id',active.id).order('created_at',{ascending:false}).limit(200);
   msgs=(data||[]).reverse();
   await markP;                                                // 안읽은수 계산 전에 내 읽음 반영(나 제외)
   // 리액션·메시지별 안읽은수를 렌더 전에 함께 확보 → 안읽은 숫자가 늦게 뜨지 않고 한 번에 표시
@@ -2531,9 +2548,10 @@ async function delMsg(id){
   await loadMsgs();
 }
 async function sendPendingAttach(caption){
-  const {file,kind}=pendingAttach;
+  let {file,kind}=pendingAttach;
+  if(/^image\//.test(file.type||''))file=await compressImage(file,1600,0.82);
   const path=storageObjectKey(active.id,file.name);
-  const {error:upErr}=await sb.storage.from(BUCKET).upload(path,file,{upsert:true});
+  const {error:upErr}=await sb.storage.from(BUCKET).upload(path,file,{upsert:true,cacheControl:'31536000'});
   if(upErr){alert('업로드 실패: '+upErr.message);return false;}
   const url=sb.storage.from(BUCKET).getPublicUrl(path).data.publicUrl;
   const cap=(caption||'').trim();
@@ -2586,7 +2604,7 @@ function pickUpload(input){const f=input.files[0];if(!f)return;pendingFile=f;
 async function confirmUpload(){
   if(!pendingFile)return;
   const path=storageObjectKey(active.id,pendingFile.name);
-  const {error:upErr}=await sb.storage.from(BUCKET).upload(path,pendingFile,{upsert:true});
+  const {error:upErr}=await sb.storage.from(BUCKET).upload(path,pendingFile,{upsert:true,cacheControl:'31536000'});
   if(upErr){alert('업로드 실패: '+upErr.message);return;}
   const url=sb.storage.from(BUCKET).getPublicUrl(path).data.publicUrl;
   const kw=document.getElementById('upKw').value.split(',').map(s=>s.trim()).filter(Boolean);
@@ -2851,7 +2869,7 @@ async function uploadFiles(files){
   const urls=[],names=[];
   for(const file of files){
     const path=storageObjectKey(active.id,file.name);
-    const {error}=await sb.storage.from(BUCKET).upload(path,file,{upsert:true});
+    const {error}=await sb.storage.from(BUCKET).upload(path,file,{upsert:true,cacheControl:'31536000'});
     if(error)throw error;
     urls.push(sb.storage.from(BUCKET).getPublicUrl(path).data.publicUrl);names.push(file.name);
   }
